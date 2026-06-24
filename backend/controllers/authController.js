@@ -1,0 +1,111 @@
+/**
+*    Project     : Sample Vault
+*    Author      : Tecnologías Informáticas B - Facultad de Ingeniería - UNMdP
+*    License     : http://www.gnu.org/licenses/gpl.txt  GNU GPL 3.0
+*    Date        : Marzo 2026
+*/
+
+const bcrypt = require('bcrypt'); // Biblioteca para encriptar contraseñas
+const jwt = require('jsonwebtoken'); // Para generar tokens de sesión
+const userRepo = require('../repositories/userRepo'); // Importamos el repositorio de usuarios
+
+/**
+ * Deserialización moderna: "Del objeto que devuelve este require, buscá la propiedad que se 
+ * llame exactamente SECRET_KEY y creá una constante con ese mismo nombre y valor".
+ *  */ 
+const { SECRET_KEY } = require('../middleware/authMiddleware'); 
+
+class AuthController 
+{
+    // Registro de usuarios
+    async register(req, res) 
+    {
+        try 
+        {
+            const { username, password } = req.body;
+
+            // 1. Validación de presencia del nombre de usuario
+            if (!username) {
+                return res.status(400).json({ message: "Usuario y contraseña son requeridos." });
+            }
+
+            // NUEVO CAMBIO DE ESTUDIO: Validación de longitud y sanitización de la contraseña.
+            // Verificamos si no existe la contraseña o si su longitud sin espacios en blanco es menor a 6 caracteres.
+            // Se realiza esta validación ANTES de llamar a bcrypt.hash() para evitar el costo computacional
+            // innecesario del algoritmo de hashing (ahorrando tiempo de CPU y recursos del servidor).
+            if (!password || password.trim().length < 6) {
+                return res.status(400).json({ message: "La contraseña es demasiado corta" });
+            }
+
+            // El hashing con bcrypt es costoso y consume recursos; solo se ejecuta si la contraseña es válida
+            const hashedPassword = await bcrypt.hash(password, 10);            
+            
+            // 2. Creación mediante el repositorio (que usa el SP sp_create_user)
+            const userId = await userRepo.create(username, hashedPassword, 'producer');
+            
+            res.status(201).json({ 
+                message: "Usuario registrado con éxito.", 
+                userId 
+            });
+        }
+        catch (error)
+        {
+            // 3. Manejo de error específico: Usuario Duplicado (Código ER_DUP_ENTRY en MySQL)
+            if (error.code === 'ER_DUP_ENTRY') {
+                // return res.status(409).json({ message: "El nombre de usuario ya existe." });
+                return res.status(409).json({ message: "El nombre de usuario ya está en uso." });
+            }
+
+            res.status(500).json({ 
+                message: "Error interno durante el registro.", 
+                error: error.message 
+            });
+        }
+    }
+
+    // Inicio de sesión
+    async login(req, res) 
+    {
+        try
+        {
+            const { username, password } = req.body;
+
+            if (!username || !password) {
+                return res.status(400).json({ message: "Credenciales incompletas." });
+            }
+
+            // El repositorio ahora devuelve el usuario con su ROL gracias al JOIN en el SP
+            const user = await userRepo.findByUsername(username);
+
+            if (!user || !(await bcrypt.compare(password, user.password)))
+            {
+                return res.status(401).json({ message: "Credenciales inválidas." });
+            }
+
+            // 4. Generación del Token (Payload consistente con el Middleware)
+            const token = jwt.sign(
+                { 
+                    id: user.id, 
+                    role: user.role // Este string 'admin' o 'producer' viene de la tabla roles
+                }, 
+                SECRET_KEY, 
+                { expiresIn: '2h' }
+            );
+
+            res.json({ 
+                message: "Login exitoso.", 
+                token, 
+                role: user.role 
+            });
+        }
+        catch (error)
+        {
+            res.status(500).json({ 
+                message: "Error en el proceso de autenticación.", 
+                error: error.message 
+            });
+        }
+    }
+}
+
+module.exports = new AuthController();
